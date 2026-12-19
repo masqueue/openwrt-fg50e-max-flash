@@ -172,9 +172,56 @@ jobs:
           CONFIG_PACKAGE_luci=y
           CONFIG_PACKAGE_ethtool=y
           CONFIG_PACKAGE_xz-utils=y
+          CONFIG_PACKAGE_curl=y
           # Add extra CONFIG_PACKAGE_<name>=y lines below as needed
           EOF
           make defconfig
+
+      - name: Embed fg50e-update-check.sh and daily cron
+        if: steps.ver.outputs.skip == 'false'
+        run: |
+          mkdir -p openwrt/files/usr/bin openwrt/files/etc/crontabs
+          cat << 'EOF' > openwrt/files/usr/bin/fg50e-update-check.sh
+          #!/bin/sh
+          # Poll custom FG-50E GitHub Releases from masqueue/openwrt (read-only; never auto-flashes).
+          REPO="masqueue/openwrt"
+          API="https://api.github.com/repos/${REPO}/releases/latest"
+          STATE="/tmp/fg50e-update-status"
+
+          CURRENT=$(sed -n "s/^DISTRIB_RELEASE=['\"]\?\([^'\"]*\)['\"]\?/\1/p" /etc/openwrt_release)
+          JSON=$(curl -fsSL -m 15 -H "Accept: application/vnd.github+json" "$API" 2>/dev/null) || {
+              echo "status=unavailable" > "$STATE"
+              echo "current=$CURRENT" >> "$STATE"
+              exit 0
+          }
+
+          TAG=$(echo "$JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+          URL=$(echo "$JSON" | sed -n 's/.*"html_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+
+          if [ -z "$TAG" ]; then
+              echo "status=no-release" > "$STATE"
+              echo "current=$CURRENT" >> "$STATE"
+              exit 0
+          fi
+
+          LATEST=$(echo "$TAG" | sed 's/^fg50e-v//; s/^v//')
+          {
+              echo "current=$CURRENT"
+              echo "latest=$LATEST"
+              echo "tag=$TAG"
+              echo "url=$URL"
+          } > "$STATE"
+
+          if [ "$LATEST" != "$CURRENT" ]; then
+              logger -t fg50e-update "New custom firmware available: ${LATEST} (running ${CURRENT}) -> ${URL}"
+              echo "status=update-available" >> "$STATE"
+          else
+              echo "status=up-to-date" >> "$STATE"
+          fi
+          EOF
+          chmod +x openwrt/files/usr/bin/fg50e-update-check.sh
+          echo "30 5 * * * /usr/bin/fg50e-update-check.sh >/dev/null 2>&1" > openwrt/files/etc/crontabs/root
+          echo "/usr/bin/fg50e-update-check.sh" >> openwrt/files/etc/sysupgrade.conf
 
       - name: Download sources and build firmware
         if: steps.ver.outputs.skip == 'false'

@@ -184,7 +184,7 @@ jobs:
           cat << 'EOF' > openwrt/files/usr/bin/fg50e-update-check.sh
           #!/bin/sh
           # Poll custom FG-50E GitHub Releases from masqueue/openwrt (read-only; never auto-flashes).
-          REPO="masqueue/openwrt"
+          REPO="masqueue/openwrt-fg50e-max-flash"
           API="https://api.github.com/repos/${REPO}/releases/latest"
           STATE="/tmp/fg50e-update-status"
 

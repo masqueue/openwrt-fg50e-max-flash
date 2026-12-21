@@ -84,7 +84,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
             gettext git libncurses-dev libssl-dev python3-setuptools python3-dev \
-            rsync swig unzip zlib1g-dev file wget xsltproc zstd
+            rsync swig unzip zlib1g-dev file wget xsltproc zstd device-tree-compiler
 
       - name: Clone upstream tag, patch 120 MiB rootfs, and sync fork branch
         if: steps.ver.outputs.skip == 'false'
@@ -98,28 +98,57 @@ jobs:
           python3 - << 'EOF'
           import re
           from pathlib import Path
+
           dts = Path("target/linux/mvebu/files/arch/arm/boot/dts/marvell/armada-385-fortinet-fg-xxe.dtsi")
           text = dts.read_text()
-          pattern = re.compile(
-              r"(			partition@800000 \{\n"
-              r"				reg = <0x800000 )0x1800000(> ;?|>);?\n"
-              r"(				label = \"rootfs\";\n"
-              r"(?:				linux,rootfs;\n)?"
-              r"			\};)"
-              r"\n\n			partition@2000000 \{\n.*?			\};"
-              r"\n\n			partition@2600000 \{\n.*?			\};"
-              r"\n\n			partition@3e00000 \{\n.*?			\};"
-              r"\n\n			partition@5000000 \{\n.*?			\};"
-              r"\n\n			partition@6200000 \{\n.*?			\};",
-              re.DOTALL,
-          )
-          matches = list(pattern.finditer(text))
-          assert len(matches) == 1, f"Expected 1 partition block match, got {len(matches)}"
-          def repl(m):
-              return f"{m.group(1)}0x7800000{m.group(2)};\n{m.group(3)}"
-          updated = pattern.sub(repl, text, count=1)
-          assert "0x7800000" in updated and "partition@2000000" not in updated
-          dts.write_text(updated)
+
+          def find_node_span(src: str, header: str):
+              m = re.search(rf"(?m)^([ \t]*){re.escape(header)}\s*\{{", src)
+              if not m:
+                  return None
+              start = m.start()
+              depth = 0
+              i = m.end() - 1
+              while i < len(src):
+                  if src[i] == "{":
+                      depth += 1
+                  elif src[i] == "}":
+                      depth -= 1
+                      if depth == 0:
+                          end = i + 1
+                          while end < len(src) and src[end] in "; \t":
+                              end += 1
+                          if end < len(src) and src[end] == "\n":
+                              end += 1
+                          return start, end
+                  i += 1
+              raise RuntimeError(f"Unclosed braces for {header}")
+
+          # 1. Resize rootfs (partition@800000) structurally while preserving all other properties
+          span = find_node_span(text, "partition@800000")
+          assert span is not None, "partition@800000 not found"
+          s, e = span
+          node = text[s:e]
+          assert 'label = "rootfs";' in node, f"Unexpected label in partition@800000:\n{node}"
+          node_new, count = re.subn(r"reg\s*=\s*<0x800000\s+0x1800000>\s*;", "reg = <0x800000 0x7800000>;", node)
+          assert count == 1, f"Expected stock 24 MiB reg in partition@800000, found {count}:\n{node}"
+          text = text[:s] + node_new + text[e:]
+
+          # 2. Remove unused FortiOS partitions by node name
+          for name in ["partition@2000000", "partition@2600000", "partition@3e00000", "partition@5000000", "partition@6200000"]:
+              span = find_node_span(text, name)
+              assert span is not None, f"{name} not found"
+              s, e = span
+              while s > 0 and text[s - 1] == "\n" and (s < 2 or text[s - 2] == "\n"):
+                  s -= 1
+              text = text[:s] + text[e:]
+
+          # 3. Sanity assertions on patched source
+          assert "reg = <0x800000 0x7800000>;" in text
+          for name in ["partition@2000000", "partition@2600000", "partition@3e00000", "partition@5000000", "partition@6200000"]:
+              assert name not in text, f"{name} still present after removal"
+
+          dts.write_text(text)
           EOF
 
           git diff -- target/linux/mvebu/files/arch/arm/boot/dts/marvell/armada-385-fortinet-fg-xxe.dtsi
@@ -208,6 +237,24 @@ jobs:
           cd openwrt
           make download -j"$(nproc)"
           make -j"$(nproc)" || make -j1 V=s
+
+      - name: Verify compiled FG-50E DTB partition layout
+        if: steps.ver.outputs.skip == 'false'
+        run: |
+          DTB=$(find openwrt/build_dir -name "image-armada-385-fortinet-fg-50e.dtb" | head -n 1)
+          if [ -z "$DTB" ]; then
+            echo "ERROR: image-armada-385-fortinet-fg-50e.dtb not found!"
+            exit 1
+          fi
+          echo "Inspecting DTB: $DTB"
+          dtc -I dtb -O dts "$DTB" > /tmp/fg50e.dts
+          grep -n -C 2 -E "label = \"(rootfs|kn2|rfs2|part1|part2|config)\";" /tmp/fg50e.dts || true
+          grep -q "0x800000 0x7800000" /tmp/fg50e.dts || { echo "ERROR: rootfs 0x7800000 missing in compiled DTB!"; exit 1; }
+          if grep -qE 'label = "(kn2|rfs2|part1|part2|config)";' /tmp/fg50e.dts; then
+            echo "ERROR: removed FortiOS partition still present in compiled DTB!"
+            exit 1
+          fi
+          echo "DTB verification passed: rootfs is 120 MiB (0x800000 0x7800000)."
 
       - name: Publish GitHub Release
         if: steps.ver.outputs.skip == 'false'

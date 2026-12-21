@@ -96,51 +96,30 @@ jobs:
           cd openwrt
 
           python3 - << 'EOF'
+          import re
           from pathlib import Path
           dts = Path("target/linux/mvebu/files/arch/arm/boot/dts/marvell/armada-385-fortinet-fg-xxe.dtsi")
           text = dts.read_text()
-          old = """			partition@800000 {
-          				reg = <0x800000 0x1800000>;
-          				label = "rootfs";
-          				linux,rootfs;
-          			};
-
-          			partition@2000000 {
-          				reg = <0x2000000 0x600000>;
-          				label = "kn2";
-          				read-only;
-          			};
-
-          			partition@2600000 {
-          				reg = <0x2600000 0x1800000>;
-          				label = "rfs2";
-          				read-only;
-          			};
-
-          			partition@3e00000 {
-          				reg = <0x3e00000 0x1200000>;
-          				label = "part1";
-          				read-only;
-          			};
-
-          			partition@5000000 {
-          				reg = <0x5000000 0x1200000>;
-          				label = "part2";
-          				read-only;
-          			};
-
-          			partition@6200000 {
-          				reg = <0x6200000 0x1e00000>;
-          				label = "config";
-          				read-only;
-          			};"""
-          new = """			partition@800000 {
-          				reg = <0x800000 0x7800000>;
-          				label = "rootfs";
-          				linux,rootfs;
-          			};"""
-          assert text.count(old) == 1, f"Expected 1 partition block match, got {text.count(old)}"
-          dts.write_text(text.replace(old, new, 1))
+          pattern = re.compile(
+              r"(			partition@800000 \{\n"
+              r"				reg = <0x800000 )0x1800000(> ;?|>);?\n"
+              r"(				label = \"rootfs\";\n"
+              r"(?:				linux,rootfs;\n)?"
+              r"			\};)"
+              r"\n\n			partition@2000000 \{\n.*?			\};"
+              r"\n\n			partition@2600000 \{\n.*?			\};"
+              r"\n\n			partition@3e00000 \{\n.*?			\};"
+              r"\n\n			partition@5000000 \{\n.*?			\};"
+              r"\n\n			partition@6200000 \{\n.*?			\};",
+              re.DOTALL,
+          )
+          matches = list(pattern.finditer(text))
+          assert len(matches) == 1, f"Expected 1 partition block match, got {len(matches)}"
+          def repl(m):
+              return f"{m.group(1)}0x7800000{m.group(2)}\n{m.group(3)}"
+          updated = pattern.sub(repl, text, count=1)
+          assert "0x7800000" in updated and "partition@2000000" not in updated
+          dts.write_text(updated)
           EOF
 
           git diff -- target/linux/mvebu/files/arch/arm/boot/dts/marvell/armada-385-fortinet-fg-xxe.dtsi

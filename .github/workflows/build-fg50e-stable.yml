@@ -180,6 +180,7 @@ jobs:
           CONFIG_PACKAGE_luci=y
           CONFIG_PACKAGE_ethtool=y
           CONFIG_PACKAGE_xz-utils=y
+          CONFIG_PACKAGE_xz=y
           CONFIG_PACKAGE_curl=y
           # Add extra CONFIG_PACKAGE_<name>=y lines below as needed
           EOF

@@ -116,7 +116,7 @@ jobs:
           matches = list(pattern.finditer(text))
           assert len(matches) == 1, f"Expected 1 partition block match, got {len(matches)}"
           def repl(m):
-              return f"{m.group(1)}0x7800000{m.group(2)}\n{m.group(3)}"
+              return f"{m.group(1)}0x7800000{m.group(2)};\n{m.group(3)}"
           updated = pattern.sub(repl, text, count=1)
           assert "0x7800000" in updated and "partition@2000000" not in updated
           dts.write_text(updated)

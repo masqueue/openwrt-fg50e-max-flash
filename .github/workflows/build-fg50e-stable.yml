@@ -178,6 +178,7 @@ jobs:
           CONFIG_TARGET_mvebu_cortexa9_DEVICE_fortinet_fg-50e=y
           CONFIG_TARGET_OPTIMIZATION="-O2 -pipe"
           CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-app-attendedsysupgrade=y
           CONFIG_PACKAGE_ethtool=y
           CONFIG_PACKAGE_xz-utils=y
           CONFIG_PACKAGE_xz=y
@@ -231,6 +232,166 @@ jobs:
           chmod +x openwrt/files/usr/bin/fg50e-update-check.sh
           echo "30 5 * * * /usr/bin/fg50e-update-check.sh >/dev/null 2>&1" > openwrt/files/etc/crontabs/root
           echo "/usr/bin/fg50e-update-check.sh" >> openwrt/files/etc/sysupgrade.conf
+
+          mkdir -p openwrt/files/www/luci-static/resources/view/attendedsysupgrade
+          cat << 'EOF' > openwrt/files/www/luci-static/resources/view/attendedsysupgrade/overview.js
+          'use strict';
+          'require view';
+          'require rpc';
+          'require ui';
+          'require request';
+
+          const REPO = 'masqueue/openwrt-fg50e-max-flash';
+          const API_URL = `https://api.github.com/repos/${REPO}/releases/latest`;
+          const RELEASES_URL = `https://github.com/${REPO}/releases`;
+
+          const callSystemBoard = rpc.declare({
+          	object: 'system',
+          	method: 'board',
+          });
+
+          function normalizeVersion(tag) {
+          	return String(tag || '').replace(/^fg50e-/, '').replace(/^v/, '').trim();
+          }
+
+          function compareVersions(a, b) {
+          	const pa = normalizeVersion(a).split('.').map(n => parseInt(n, 10) || 0);
+          	const pb = normalizeVersion(b).split('.').map(n => parseInt(n, 10) || 0);
+          	const len = Math.max(pa.length, pb.length);
+          	for (let i = 0; i < len; i++) {
+          		const da = pa[i] || 0;
+          		const db = pb[i] || 0;
+          		if (da !== db) return da - db;
+          	}
+          	return 0;
+          }
+
+          function formatSize(bytes) {
+          	if (!bytes) return '-';
+          	return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+          }
+
+          return view.extend({
+          	load: function() {
+          		return L.resolveDefault(callSystemBoard(), {});
+          	},
+
+          	handleCheck: function(firmware) {
+          		ui.showModal(_('Checking GitHub Releases...'), [
+          			E('p', { 'class': 'spinning' },
+          				_('Checking %s for a newer FG-50E Max Flash release...').format(REPO)),
+          		]);
+
+          		request.get(API_URL, {
+          			headers: { 'Accept': 'application/vnd.github+json' },
+          			timeout: 15000,
+          		}).then(response => {
+          			if (!response.ok) {
+          				ui.showModal(_('Could not reach GitHub Releases'), [
+          					E('p', {}, _('HTTP %s while querying %s').format(response.status, API_URL)),
+          					E('div', { 'class': 'right' }, [
+          						E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close')),
+          					]),
+          				]);
+          				return;
+          			}
+
+          			const rel = response.json();
+          			const latest = normalizeVersion(rel.tag_name);
+          			const current = normalizeVersion(firmware.version);
+          			const isNewer = compareVersions(latest, current) > 0;
+          			const assets = rel.assets || [];
+          			const binAsset = assets.find(a => a.name.endsWith('sysupgrade.bin'));
+          			const shaAsset = assets.find(a => a.name === 'sha256sums');
+          			const manifestAsset = assets.find(a => a.name.endsWith('.manifest'));
+          			const published = rel.published_at ? new Date(rel.published_at).toLocaleString() : '-';
+
+          			const rows = [
+          				[_('Current version'), `${firmware.version} - ${firmware.revision}`],
+          				[_('Latest release'), E('a', { 'href': rel.html_url || RELEASES_URL, 'target': '_blank' }, `${rel.tag_name} (${latest})`)],
+          				[_('Published'), published],
+          				[_('Status'), isNewer
+          					? E('strong', { 'style': 'color:#c60' }, _('Update available'))
+          					: E('strong', { 'style': 'color:#2a7' }, _('Up to date'))],
+          			];
+
+          			if (binAsset) {
+          				rows.push([_('Firmware image'), E('a', { 'href': binAsset.browser_download_url },
+          					`${binAsset.name} (${formatSize(binAsset.size)})`)]);
+          			}
+          			if (shaAsset) {
+          				rows.push([_('Checksums'), E('a', { 'href': shaAsset.browser_download_url }, shaAsset.name)]);
+          			}
+          			if (manifestAsset) {
+          				rows.push([_('Manifest'), E('a', { 'href': manifestAsset.browser_download_url }, manifestAsset.name)]);
+          			}
+
+          			const table = E('div', { 'class': 'table' }, rows.map(([k, v]) =>
+          				E('div', { 'class': 'tr' }, [
+          					E('div', { 'class': 'td left', 'width': '33%' }, [k]),
+          					E('div', { 'class': 'td left' }, [v]),
+          				])
+          			));
+
+          			ui.showModal(
+          				isNewer ? _('New FG-50E firmware available') : _('No upgrade available'),
+          				[
+          					table,
+          					E('p', { 'class': 'mt-2', 'style': 'font-size:0.9em;opacity:0.85;' },
+          						_('Verify sha256sums before flashing.')),
+          					E('div', { 'class': 'right' }, [
+          						E('a', { 'class': 'btn', 'href': L.url('admin/system/flash') }, _('Go to Flash Firmware')),
+          						' ',
+          						E('button', { 'class': 'btn cbi-button-action', 'click': ui.hideModal }, _('Close')),
+          					]),
+          				]
+          			);
+          		}).catch(err => {
+          			ui.showModal(_('Error checking GitHub Releases'), [
+          				E('p', {}, String(err)),
+          				E('div', { 'class': 'right' }, [
+          					E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close')),
+          				]),
+          			]);
+          		});
+          	},
+
+          	render: function(board) {
+          		const release = (board && board.release) || {};
+          		const firmware = {
+          			version: release.version || 'unknown',
+          			revision: release.revision || 'unknown',
+          		};
+
+          		return E('div', { 'class': 'cbi-map' }, [
+          			E('h2', {}, _('Attended Sysupgrade (FG-50E Max Flash)')),
+          			E('div', { 'class': 'cbi-map-descr' }, [
+          				_('Customized to check GitHub Releases instead of official sysupgrade.openwrt.org (protecting the 120 MiB rootfs layout). Source: '),
+          				E('a', { 'href': RELEASES_URL, 'target': '_blank' }, REPO),
+          			]),
+          			E('div', { 'class': 'cbi-section' }, [
+          				E('p', {}, _('Currently running: %s - %s').format(firmware.version, firmware.revision)),
+          				E('div', {}, [
+          					E('button', {
+          						'class': 'btn cbi-button cbi-button-positive important',
+          						'click': ui.createHandlerFn(this, this.handleCheck, firmware),
+          					}, _('Check GitHub for firmware upgrade')),
+          					' ',
+          					E('a', {
+          						'class': 'btn',
+          						'href': L.url('admin/system/flash'),
+          					}, _('Backup / Flash Firmware')),
+          				]),
+          			]),
+          		]);
+          	},
+
+          	handleSaveApply: null,
+          	handleSave: null,
+          	handleReset: null,
+          });
+          EOF
+          echo "/www/luci-static/resources/view/attendedsysupgrade/overview.js" >> openwrt/files/etc/sysupgrade.conf
 
       - name: Download sources and build firmware
         if: steps.ver.outputs.skip == 'false'

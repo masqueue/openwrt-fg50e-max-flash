@@ -468,12 +468,23 @@ jobs:
           cp "$OUT"/openwrt-mvebu-cortexa9-fortinet_fg-50e.manifest dist/
           (cd dist && sha256sum openwrt-mvebu-cortexa9-fortinet_fg-50e-squashfs-sysupgrade.bin openwrt-mvebu-cortexa9-fortinet_fg-50e.manifest > sha256sums)
 
-          gh release create "$RELEASE_TAG" \
-            --repo "${{ github.repository }}" \
-            --title "OpenWrt ${TAG} (FG-50E 120 MiB rootfs)" \
-            --notes "Custom FortiGate 50E build from OpenWrt \`${TAG}\`:
+          NOTES="Custom FortiGate 50E build from OpenWrt \`${TAG}\`:
           - Expanded \`rootfs\` (\`0x800000\`) to full **120 MiB** (\`0x7800000\`), keeping bootloader/kernel offsets stock.
-          - Compiled with \`-O2 -pipe\`, includes \`luci\`, \`ethtool\`, \`xz-utils\`.
+          - Compiled with \`-O2 -pipe\`, includes \`luci\`, \`luci-app-attendedsysupgrade\` (checks this repo), \`ethtool\`, \`xz\`, \`curl\`.
           - Synced branch: \`stable-fg50e\`.
-          - Note: first-boot overlay format on a fresh flash takes ~8 minutes—do not power cycle during \`mount_root done\`." \
-            dist/*
+          - Verified compiled DTB layout (\`0x800000 0x7800000\`).
+          - Note: first-boot overlay format on a fresh flash takes ~8 minutes—do not power cycle during \`mount_root done\`."
+
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} exists; updating assets and notes..."
+            gh release upload "$RELEASE_TAG" --repo "${{ github.repository }}" --clobber dist/*
+            gh release edit "$RELEASE_TAG" --repo "${{ github.repository }}" \
+              --title "OpenWrt ${TAG} (FG-50E 120 MiB rootfs)" \
+              --notes "$NOTES"
+          else
+            gh release create "$RELEASE_TAG" \
+              --repo "${{ github.repository }}" \
+              --title "OpenWrt ${TAG} (FG-50E 120 MiB rootfs)" \
+              --notes "$NOTES" \
+              dist/*
+          fi

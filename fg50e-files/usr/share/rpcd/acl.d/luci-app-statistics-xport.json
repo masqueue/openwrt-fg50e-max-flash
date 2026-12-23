@@ -1,0 +1,11 @@
+{
+	"luci-app-statistics-xport": {
+		"description": "Grant access to rrdtool xport for vector statistics graphs",
+		"read": {
+			"cgi-io": [ "read", "exec" ],
+			"file": {
+				"/usr/bin/rrdtool xport *": [ "exec" ]
+			}
+		}
+	}
+}

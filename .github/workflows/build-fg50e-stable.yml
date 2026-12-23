@@ -428,6 +428,137 @@ jobs:
           EOF
           echo "/www/luci-static/resources/view/attendedsysupgrade/configuration.js" >> openwrt/files/etc/sysupgrade.conf
 
+          mkdir -p openwrt/files/www/luci-static/resources/view/status/include
+          cat << 'EOF' > openwrt/files/www/luci-static/resources/view/status/include/11_upgrades.js
+          'use strict';
+          'require baseclass';
+          'require rpc';
+          'require uci';
+          'require ui';
+
+          const REPO = '__FG50E_REPO__';
+          const API_URL = `https://api.github.com/repos/${REPO}/releases/latest`;
+          const RELEASES_URL = `https://github.com/${REPO}/releases`;
+          const check_setting = ['attendedsysupgrade', 'client', 'login_check_for_upgrades'];
+
+          const callSystemBoard = rpc.declare({
+          	object: 'system',
+          	method: 'board',
+          });
+
+          function normalizeVersion(tag) {
+          	return String(tag || '').replace(/^fg50e-/, '').replace(/^v/, '').trim();
+          }
+
+          function compareVersions(a, b) {
+          	const pa = normalizeVersion(a).split('.').map(n => parseInt(n, 10) || 0);
+          	const pb = normalizeVersion(b).split('.').map(n => parseInt(n, 10) || 0);
+          	const len = Math.max(pa.length, pb.length);
+          	for (let i = 0; i < len; i++) {
+          		const da = pa[i] || 0;
+          		const db = pb[i] || 0;
+          		if (da !== db) return da - db;
+          	}
+          	return 0;
+          }
+
+          function setUpgradeCheck(pref) {
+          	uci.set(...check_setting, pref ? '1' : '0');
+          	return uci.save()
+          		.then(L.bind(L.ui.changes.init, L.ui.changes))
+          		.then(L.bind(L.ui.changes.displayChanges, L.ui.changes));
+          }
+
+          function showUpgradeNotification(boardinfo, rel, latest) {
+          	const current = boardinfo?.release?.version ?? '?';
+          	const table = E('table', { 'class': 'table' }, [
+          		E('tr', { 'class': 'tr' }, [
+          			E('th', { 'class': 'th' }, []),
+          			E('th', { 'class': 'th' }, [_('Current')]),
+          			E('th', { 'class': 'th' }, [_('Available')]),
+          		]),
+          		E('tr', { 'class': 'tr' }, [
+          			E('td', { 'class': 'td left', 'width': '33%' }, [_('Firmware Version')]),
+          			E('td', { 'class': 'td left' }, [current]),
+          			E('td', { 'class': 'td left' }, [latest]),
+          		]),
+          		E('tr', { 'class': 'tr' }, [
+          			E('td', { 'class': 'td left', 'width': '33%' }, [_('Release Tag')]),
+          			E('td', { 'class': 'td left' }, [boardinfo?.release?.revision ?? '?']),
+          			E('td', { 'class': 'td left' }, [rel.tag_name ?? latest]),
+          		]),
+          	]);
+
+          	ui.addTimeLimitedNotification(
+          		_('New FG-50E Firmware Available'),
+          		[
+          			E('p', {}, _('A newer FG-50E Max Flash release is available on GitHub:')),
+          			table,
+          			E('p', {}, [
+          				_('Check') + ' ',
+          				E('a', { 'href': L.url('admin/system/attendedsysupgrade') }, _('Attended Sysupgrade')),
+          				' ' + _('or') + ' ',
+          				E('a', { 'href': rel.html_url || RELEASES_URL, 'target': '_blank', 'rel': 'noopener noreferrer' }, _('GitHub Release')),
+          			]),
+          			E('div', { 'class': 'btn', 'click': () => setUpgradeCheck(false) }, _('Stop showing upgrade alerts')),
+          		],
+          		60000,
+          		'notice'
+          	);
+          }
+
+          return baseclass.extend({
+          	title: '',
+
+          	load: function() {
+          		return Promise.all([
+          			L.resolveDefault(callSystemBoard(), {}),
+          			uci.load(check_setting[0]),
+          		]);
+          	},
+
+          	oneshot: function(data) {
+          		const boardinfo = data[0];
+          		if (!uci.get_bool(...check_setting))
+          			return;
+
+          		fetch(API_URL, { headers: { 'Accept': 'application/vnd.github+json' } })
+          			.then(response => response.ok ? response.json() : null)
+          			.then(rel => {
+          				if (!rel || !rel.tag_name)
+          					return;
+          				const latest = normalizeVersion(rel.tag_name);
+          				const current = normalizeVersion(boardinfo?.release?.version);
+          				if (compareVersions(latest, current) > 0)
+          					showUpgradeNotification(boardinfo, rel, latest);
+          			})
+          			.catch(err => {
+          				console.error('Failed to check GitHub Releases for firmware upgrades:', err);
+          			});
+          	},
+
+          	render: function() {
+          		if (!L.hasViewPermission())
+          			return null;
+          		if (uci.get(...check_setting) != null)
+          			return null;
+
+          		ui.showModal(_('Check GitHub for firmware upgrades'), [
+          			E('p', {}, _('Checking for firmware upgrades queries %s on GitHub Releases when Status -> Overview loads.').format(REPO)),
+          			E('div', { 'class': 'right' }, [
+          				E('div', { 'class': 'btn', 'click': () => setUpgradeCheck(true) }, _('Yes, enable checking')),
+          				' ',
+          				E('div', { 'class': 'btn', 'click': () => setUpgradeCheck(false) }, _('No, disable checking')),
+          				' ',
+          				E('div', { 'class': 'btn', 'click': ui.hideModal }, _('Close')),
+          			]),
+          		]);
+          		return null;
+          	},
+          });
+          EOF
+          echo "/www/luci-static/resources/view/status/include/11_upgrades.js" >> openwrt/files/etc/sysupgrade.conf
+
           mkdir -p openwrt/files/etc/uci-defaults
           cat << 'EOF' > openwrt/files/etc/uci-defaults/99-fg50e-disable-asu-login-check
           #!/bin/sh
@@ -442,7 +573,8 @@ jobs:
           sed -i "s|__FG50E_REPO__|${GH_REPO}|g" \
             openwrt/files/usr/bin/fg50e-update-check.sh \
             openwrt/files/www/luci-static/resources/view/attendedsysupgrade/overview.js \
-            openwrt/files/www/luci-static/resources/view/attendedsysupgrade/configuration.js
+            openwrt/files/www/luci-static/resources/view/attendedsysupgrade/configuration.js \
+            openwrt/files/www/luci-static/resources/view/status/include/11_upgrades.js
 
       - name: Download sources and build firmware
         if: steps.ver.outputs.skip == 'false'

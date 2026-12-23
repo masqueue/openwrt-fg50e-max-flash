@@ -428,6 +428,17 @@ jobs:
           EOF
           echo "/www/luci-static/resources/view/attendedsysupgrade/configuration.js" >> openwrt/files/etc/sysupgrade.conf
 
+          mkdir -p openwrt/files/etc/uci-defaults
+          cat << 'EOF' > openwrt/files/etc/uci-defaults/99-fg50e-disable-asu-login-check
+          #!/bin/sh
+          # Disable the stock Attended Sysupgrade login check against sysupgrade.openwrt.org.
+          uci set attendedsysupgrade.client.login_check_for_upgrades='0'
+          uci set attendedsysupgrade.client.auto_search='0'
+          uci commit attendedsysupgrade
+          exit 0
+          EOF
+          chmod +x openwrt/files/etc/uci-defaults/99-fg50e-disable-asu-login-check
+
           sed -i "s|__FG50E_REPO__|${GH_REPO}|g" \
             openwrt/files/usr/bin/fg50e-update-check.sh \
             openwrt/files/www/luci-static/resources/view/attendedsysupgrade/overview.js \

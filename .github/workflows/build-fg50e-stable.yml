@@ -40,10 +40,14 @@ jobs:
             TAG="$INPUT_TAG"
           else
             TAG=$(python3 - << 'EOF'
-          import json, re, urllib.request
+          import json, os, re, urllib.request
+          headers = {"User-Agent": "fg50e-builder/1.0"}
+          token = os.environ.get("GH_TOKEN")
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
           req = urllib.request.Request(
               "https://api.github.com/repos/openwrt/openwrt/tags?per_page=30",
-              headers={"User-Agent": "fg50e-builder/1.0"},
+              headers=headers,
           )
           tags = json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
           stable = []
